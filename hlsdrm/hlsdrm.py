@@ -3,9 +3,9 @@ from __future__ import annotations
 import binascii
 import re
 import base64
-from dataclasses import dataclass, replace, asdict
+from dataclasses import dataclass, asdict
 
-from typing import Literal, Self, ClassVar
+from typing import Literal, ClassVar
 from urllib.parse import urlsplit
 
 from requests import Response
@@ -240,7 +240,7 @@ class HLSStreamDRM(HLSStream):
         start_offset: float = 0,
         duration: float | None = None,
         **kwargs,
-    ) -> dict[str, Self | MuxedHLSStreamDRM[Self]]:
+    ) -> dict[str, MuxedHLSStreamDRM]:
         streams = super().parse_variant_playlist(
                             session=session,
                             url=url,
