@@ -337,10 +337,20 @@ class MuxedHLSStreamDRM(MuxedHLSStream):
             if playlist is None:
                 return positional_match()
 
-            kid = self._resolve_stream_kid(playlist)
+            encrypted, kid = self._resolve_stream_key_info(playlist)
+
+            if encrypted is None:
+                log.debug("Unable to determine stream encryption, falling back to positional assignment")
+                return positional_match()
+
+            if not encrypted:
+                rtn_keys.append(None)
+                continue
+
             if kid is None:
                 log.debug("Unable to determine stream KID, falling back to positional assignment")
                 return positional_match()
+
             log.debug("Stream KID=%s", kid)
             key = kid_lookup.get(kid)
             if key is None:
@@ -362,29 +372,42 @@ class MuxedHLSStreamDRM(MuxedHLSStream):
             log.debug("Unable to load playlist %s: %s", url, err)
             return None
 
-    def _resolve_stream_kid(self, playlist: M3U8) -> str | None:
+    def _resolve_stream_key_info(self, playlist: M3U8) -> tuple[bool | None, str | None]:
         seen_key_uris = set()
         seen_maps = set()
+        encrypted = False
+
+        if not playlist.segments:
+            return None, None
 
         for segment in playlist.segments:
-            if segment.key:
-                if getattr(segment.key, "key_id", None):
-                    return segment.key.key_id.replace("-", "").lower()
+            keys = (
+                segment.key,
+                segment.map.key if segment.map else None,
+            )
+            drm_keys = [
+                key
+                for key in keys
+                if key and key.method != "AES-128"
+            ]
+            segment_encrypted = bool(drm_keys)
+            encrypted = encrypted or segment_encrypted
+
+            for key in drm_keys:
+                if getattr(key, "key_id", None):
+                    return True, key.key_id.replace("-", "").lower()
 
                 # Extract KID from EXT-X-KEY URI
-                if segment.key.uri:
-                    uri = segment.key.uri
+                if key.uri and key.uri not in seen_key_uris:
+                    seen_key_uris.add(key.uri)
 
-                    if uri not in seen_key_uris:
-                        seen_key_uris.add(uri)
-
-                        kid = self._extract_kid_from_key_uri(uri)
-                        if kid:
-                            log.debug("KID extracted from key URI: %s", kid)
-                            return kid
+                    kid = self._extract_kid_from_key_uri(key.uri)
+                    if kid:
+                        log.debug("KID extracted from key URI: %s", kid)
+                        return True, kid
 
             # Extract KID from init segment
-            if segment.map and segment.map.uri:
+            if segment_encrypted and segment.map and segment.map.uri:
                 uri = segment.map.uri
                 cache_key = (uri, segment.map.byterange)
 
@@ -396,7 +419,7 @@ class MuxedHLSStreamDRM(MuxedHLSStream):
                 if cache_key in self._kid_cache:
                     kid = self._kid_cache[cache_key]
                     if kid:
-                        return kid
+                        return True, kid
                     continue
 
                 if uri.startswith("data:"):
@@ -415,9 +438,9 @@ class MuxedHLSStreamDRM(MuxedHLSStream):
 
                 self._kid_cache[cache_key] = kid
                 if kid:
-                    return kid
+                    return True, kid
 
-        return None
+        return encrypted, None
 
     @staticmethod
     def _parse_init_segment(data: bytes) -> tuple[str | None, str | None]:
